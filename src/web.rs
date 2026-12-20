@@ -264,7 +264,6 @@ async fn merge(
             "Enter a series title of up to 120 characters.".into(),
         ));
     }
-    let rating = RatingLink::new(&form.rating);
     let merged = tokio::task::spawn_blocking(move || {
         state.store.merge(
             &form.rating,
@@ -279,13 +278,13 @@ async fn merge(
     })
     .await
     .map_err(io::Error::other)??;
-    if !merged {
+    let Some(rating) = merged else {
         return Err(WebError::Message(
             StatusCode::NOT_FOUND,
             "The movie or series could not be found.".into(),
         ));
-    }
-    Ok(Redirect::to(&rating.href))
+    };
+    Ok(Redirect::to(&RatingLink::new(&rating).href))
 }
 
 async fn edit_list(

@@ -183,6 +183,7 @@ impl Tmdb {
         Ok((
             rating,
             Title {
+                original_rating: None,
                 is_tv: kind == "tv",
                 imdb_id: details
                     .external_ids

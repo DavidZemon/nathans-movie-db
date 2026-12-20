@@ -16,6 +16,8 @@ pub struct Title {
     pub title: String,
     pub year: String,
     pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_rating: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_tv: bool,
 }
@@ -150,6 +152,7 @@ impl Store {
             }
             !entries.is_empty()
         });
+        consolidate_series(&mut lists);
         Ok(Self(Arc::new(StoreInner {
             path,
             lists: Mutex::new(lists),
@@ -259,7 +262,13 @@ impl Store {
         })
     }
 
-    pub fn merge(&self, rating: &str, id: &str, title: &str, create: bool) -> io::Result<bool> {
+    pub fn merge(
+        &self,
+        rating: &str,
+        id: &str,
+        title: &str,
+        create: bool,
+    ) -> io::Result<Option<String>> {
         self.edit(|lists| {
             let series = lists
                 .values()
@@ -269,10 +278,10 @@ impl Store {
             let name = match (series, create) {
                 (Some(name), _) => name.to_owned(),
                 (None, true) => title.to_owned(),
-                (None, false) => return (false, false),
+                (None, false) => return (None, false),
             };
             let Some(entries) = lists.get_mut(rating) else {
-                return (false, false);
+                return (None, false);
             };
             let Some(source) = entries.iter().position(|entry| {
                 entry
@@ -280,12 +289,12 @@ impl Store {
                     .iter()
                     .any(|item| item.matches(id) && item.can_merge())
             }) else {
-                return (false, false);
+                return (None, false);
             };
             if entries[source].series_title() == Some(&name) {
-                return (true, false);
+                return (Some(rating.to_owned()), false);
             }
-            let item = match &mut entries[source] {
+            let mut item = match &mut entries[source] {
                 ListEntry::Item(item) => item.clone(),
                 ListEntry::Series {
                     entries: members, ..
@@ -301,23 +310,30 @@ impl Store {
             {
                 entries.remove(source);
             }
+            item.original_rating
+                .get_or_insert_with(|| rating.to_owned());
             if let Some(ListEntry::Series {
                 entries: members, ..
-            }) = entries
-                .iter_mut()
+            }) = lists
+                .values_mut()
+                .flatten()
                 .find(|entry| entry.series_title() == Some(&name))
             {
                 members.push(item);
             } else {
-                entries.insert(
-                    source,
-                    ListEntry::Series {
-                        title: name,
-                        entries: vec![item],
-                    },
-                );
+                lists
+                    .get_mut(rating)
+                    .expect("source rating was found")
+                    .insert(
+                        source,
+                        ListEntry::Series {
+                            title: name,
+                            entries: vec![item],
+                        },
+                    );
             }
-            (true, true)
+            consolidate_series(lists);
+            (saved_rating(lists, id).map(str::to_owned), true)
         })
     }
 
@@ -330,6 +346,7 @@ impl Store {
         let mut updated = current.clone();
         let (result, changed) = change(&mut updated);
         if changed {
+            consolidate_series(&mut updated);
             let dir = self.0.path.parent().expect("lists.json has a parent");
             let mut file = tempfile::NamedTempFile::new_in(dir)?;
             serde_json::to_writer_pretty(&mut file, &updated)?;
@@ -343,6 +360,94 @@ impl Store {
         }
         Ok(result)
     }
+}
+
+fn maturity(rating: &str) -> u8 {
+    match rating.trim().to_ascii_uppercase().as_str() {
+        "G" | "TV-Y" => 0,
+        "TV-Y7" | "TV-Y7-FV" | "TV-G" => 1,
+        "PG" | "TV-PG" | "M" | "GP" => 2,
+        "PG-13" | "TV-14" => 3,
+        "R" => 4,
+        "NC-17" | "TV-MA" | "X" => 5,
+        _ => 6,
+    }
+}
+
+fn consolidate_series(lists: &mut Lists) {
+    let mut destinations = BTreeMap::<String, &str>::new();
+    for (rating, entries) in lists.iter() {
+        for entry in entries {
+            let Some(title) = entry.series_title() else {
+                continue;
+            };
+            for movie in entry.titles() {
+                let original = movie.original_rating.as_deref().unwrap_or(rating);
+                let destination = destinations.entry(title.to_lowercase()).or_insert(original);
+                if (maturity(original), original) > (maturity(destination), *destination) {
+                    *destination = original;
+                }
+            }
+        }
+    }
+    let destinations: BTreeMap<_, _> = destinations
+        .into_iter()
+        .map(|(title, rating)| (title, rating.to_owned()))
+        .collect();
+
+    let mut moving = Vec::new();
+    for (rating, entries) in lists.iter_mut() {
+        let mut kept = Vec::with_capacity(entries.len());
+        for mut entry in entries.drain(..) {
+            if let ListEntry::Series {
+                title,
+                entries: members,
+            } = &mut entry
+            {
+                for movie in members {
+                    movie.original_rating.get_or_insert_with(|| rating.clone());
+                }
+                let destination = &destinations[&title.to_lowercase()];
+                if destination != rating
+                    || kept.iter().any(|entry: &ListEntry| {
+                        entry
+                            .series_title()
+                            .is_some_and(|name| name.to_lowercase() == title.to_lowercase())
+                    })
+                {
+                    moving.push((destination.clone(), entry));
+                    continue;
+                }
+            }
+            kept.push(entry);
+        }
+        *entries = kept;
+    }
+    for (rating, entry) in moving {
+        let ListEntry::Series {
+            title,
+            entries: members,
+        } = entry
+        else {
+            unreachable!()
+        };
+        let entries = lists.entry(rating).or_default();
+        if let Some(ListEntry::Series {
+            entries: existing, ..
+        }) = entries.iter_mut().find(|entry| {
+            entry
+                .series_title()
+                .is_some_and(|name| name.to_lowercase() == title.to_lowercase())
+        }) {
+            existing.extend(members);
+        } else {
+            entries.push(ListEntry::Series {
+                title,
+                entries: members,
+            });
+        }
+    }
+    lists.retain(|_, entries| !entries.is_empty());
 }
 
 fn edit_entries<T>(entries: &mut Vec<T>, index: usize, action: ListAction) -> bool {
@@ -373,7 +478,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merges_mixed_format_entries_without_changing_ratings() -> io::Result<()> {
+    fn groups_series_under_the_most_mature_remaining_rating() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(
             dir.path().join("lists.json"),
@@ -382,22 +487,45 @@ mod tests {
                 {"type":"Series","title":"Example Series","entries":[{"imdb_id":"tt1234567","title":"First","year":"2020"}]},
                 {"type":"Item","imdb_id":"tt1234568","title":"Second","year":"2021"}
             ],
-            "PG-13": [{"imdb_id":"tt1234569","title":"Third","year":"2022"}]
+            "PG-13": [
+                {"imdb_id":"tt1234569","title":"Third","year":"2022"},
+                {"type":"Series","title":"example series","entries":[{"imdb_id":"tt1234570","title":"Fourth","year":"2023"}]}
+            ]
         }"#,
         )?;
         let store = Store::open(dir.path().into())?;
-        assert!(store.merge("PG", "tt1234568", "Example Series", false)?);
-        assert!(store.merge("PG-13", "tt1234569", "example series", false)?);
-        store.edit_list("PG", "tt1234568", ListAction::Up)?;
+        assert_eq!(
+            store
+                .read(|lists| saved_rating(lists, "tt1234567").map(str::to_owned))?
+                .as_deref(),
+            Some("PG-13")
+        );
+        assert_eq!(
+            store
+                .merge("PG", "tt1234568", "Example Series", false)?
+                .as_deref(),
+            Some("PG-13")
+        );
+        assert_eq!(
+            store
+                .merge("PG-13", "tt1234569", "example series", false)?
+                .as_deref(),
+            Some("PG-13")
+        );
+        store.edit_list("PG-13", "tt1234568", ListAction::Up)?;
         let reopened = Store::open(dir.path().into())?;
         reopened.read(|lists| {
-            assert_eq!(lists["PG"].len(), 1);
-            assert_eq!(lists["PG"][0].titles()[0].title, "Second");
-            assert_eq!(lists["PG-13"][0].series_title(), Some("Example Series"));
+            assert!(!lists.contains_key("PG"));
+            assert_eq!(lists["PG-13"].len(), 1);
+            assert_eq!(lists["PG-13"][0].titles()[1].title, "Second");
+            assert_eq!(lists["PG-13"][0].series_title(), Some("example series"));
             assert_eq!(saved_rating(lists, "tt1234569"), Some("PG-13"));
+            assert_eq!(saved_rating(lists, "tt1234567"), Some("PG-13"));
         })?;
         reopened.remove("tt1234569")?;
+        reopened.remove("tt1234570")?;
         assert!(reopened.read(|lists| !lists.contains_key("PG-13"))?);
+        assert_eq!(reopened.read(|lists| lists["PG"][0].titles().len())?, 2);
         Ok(())
     }
 
@@ -417,6 +545,7 @@ mod tests {
                 title: "Example".into(),
                 year: "2020".into(),
                 poster: None,
+                original_rating: None,
                 is_tv: false,
             },
         )?;
@@ -440,6 +569,7 @@ mod tests {
                 title: id.into(),
                 year: "2000".into(),
                 poster: None,
+                original_rating: None,
                 is_tv: false,
             };
             store.add("PG".into(), title.clone())?;
