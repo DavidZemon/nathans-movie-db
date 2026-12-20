@@ -11,14 +11,14 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    omdb::{Omdb, OmdbError, SearchHit, valid_imdb_id},
+    catalog::{Catalog, CatalogError, KEY_ENV, NAME, SearchHit, valid_search_id},
     store::{ListAction, Lists, Store, Title, saved_rating},
 };
 
 #[derive(Clone)]
 struct AppState {
     store: Store,
-    omdb: Arc<Omdb>,
+    catalog: Arc<Catalog>,
 }
 
 #[derive(Template)]
@@ -93,18 +93,18 @@ struct SearchUpdate {
     rating_buttons: String,
 }
 
-pub fn app(store: Store, omdb: Omdb) -> Router {
+pub fn app(store: Store, catalog: Catalog) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/search", get(search))
-        .route("/saved/{imdb_id}", post(save).delete(remove))
+        .route("/saved/{id}", post(save).delete(remove))
         .route("/list", get(list))
-        .route("/list/{imdb_id}", post(edit_list))
+        .route("/list/{id}", post(edit_list))
         .route("/assets/darkly.css", get(darkly))
         .route("/assets/search.js", get(search_js))
         .with_state(AppState {
             store,
-            omdb: Arc::new(omdb),
+            catalog: Arc::new(catalog),
         })
 }
 
@@ -135,15 +135,14 @@ async fn list(
 
 async fn edit_list(
     State(state): State<AppState>,
-    Path(imdb_id): Path<String>,
+    Path(id): Path<String>,
     Form(form): Form<EditForm>,
 ) -> Result<Redirect, WebError> {
     let rating = RatingLink::new(&form.rating);
-    let exists = tokio::task::spawn_blocking(move || {
-        state.store.edit_list(&form.rating, &imdb_id, form.action)
-    })
-    .await
-    .map_err(io::Error::other)??;
+    let exists =
+        tokio::task::spawn_blocking(move || state.store.edit_list(&form.rating, &id, form.action))
+            .await
+            .map_err(io::Error::other)??;
     Ok(Redirect::to(if exists { &rating.href } else { "/" }))
 }
 
@@ -156,14 +155,14 @@ async fn search(
     if term.is_empty() || term.chars().count() > 120 || !(1..=100).contains(&page) {
         return Err(WebError::Message(
             StatusCode::BAD_REQUEST,
-            "Invalid search.",
+            "Invalid search.".into(),
         ));
     }
-    let (hits, more) = state.omdb.search(term, page).await?;
+    let (hits, more) = state.catalog.search(term, page).await?;
     let results = state.store.read(|lists| {
         hits.into_iter()
             .map(|hit| SearchResult {
-                rating: saved_rating(lists, &hit.imdb_id).map(RatingLink::new),
+                rating: saved_rating(lists, &hit.id).map(RatingLink::new),
                 hit,
             })
             .collect()
@@ -176,43 +175,43 @@ async fn search(
 
 async fn save(
     State(state): State<AppState>,
-    Path(imdb_id): Path<String>,
+    Path(id): Path<String>,
 ) -> Result<Json<SearchUpdate>, WebError> {
-    if !valid_imdb_id(&imdb_id) {
+    if !valid_search_id(&id) {
         return Err(WebError::Message(
             StatusCode::BAD_REQUEST,
-            "Invalid IMDb ID.",
+            "Invalid title ID.".into(),
         ));
     }
     if !state
         .store
-        .read(|lists| saved_rating(lists, &imdb_id).is_some())?
+        .read(|lists| saved_rating(lists, &id).is_some())?
     {
-        let (rating, title) = state.omdb.details(&imdb_id).await?;
+        let (rating, title) = state.catalog.details(&id).await?;
         let store = state.store.clone();
         tokio::task::spawn_blocking(move || store.add(rating, title))
             .await
             .map_err(io::Error::other)??;
     }
-    search_update(&state.store, &imdb_id)
+    search_update(&state.store, &id)
 }
 
 async fn remove(
     State(state): State<AppState>,
-    Path(imdb_id): Path<String>,
+    Path(id): Path<String>,
 ) -> Result<Json<SearchUpdate>, WebError> {
     let store = state.store.clone();
-    let removed_id = imdb_id.clone();
+    let removed_id = id.clone();
     tokio::task::spawn_blocking(move || store.remove(&removed_id))
         .await
         .map_err(io::Error::other)??;
-    search_update(&state.store, &imdb_id)
+    search_update(&state.store, &id)
 }
 
-fn search_update(store: &Store, imdb_id: &str) -> Result<Json<SearchUpdate>, WebError> {
+fn search_update(store: &Store, id: &str) -> Result<Json<SearchUpdate>, WebError> {
     let (rating, ratings) = store.read(|lists| {
         (
-            saved_rating(lists, imdb_id).map(RatingLink::new),
+            saved_rating(lists, id).map(RatingLink::new),
             rating_links(lists),
         )
     })?;
@@ -245,7 +244,7 @@ fn render(template: impl Template) -> Result<Response, WebError> {
 
 enum WebError {
     Internal(io::Error),
-    Message(StatusCode, &'static str),
+    Message(StatusCode, String),
 }
 
 impl From<io::Error> for WebError {
@@ -254,26 +253,33 @@ impl From<io::Error> for WebError {
     }
 }
 
-impl From<OmdbError> for WebError {
-    fn from(error: OmdbError) -> Self {
+impl From<CatalogError> for WebError {
+    fn from(error: CatalogError) -> Self {
         let (status, message) = match error {
-            OmdbError::MissingKey => (
+            CatalogError::MissingKey => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Set OMDB_API_KEY on the server to search OMDb.",
+                format!("Set {KEY_ENV} on the server to search {NAME}."),
             ),
-            OmdbError::KeyRejected => (StatusCode::BAD_GATEWAY, "OMDb rejected the API key."),
-            OmdbError::LimitReached => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "The OMDb request limit was reached.",
-            ),
-            OmdbError::NoResults => (StatusCode::NOT_FOUND, "OMDb could not find this title."),
-            OmdbError::TooManyResults => (
-                StatusCode::BAD_REQUEST,
-                "Too many matches. Try a more specific title.",
-            ),
-            OmdbError::Unavailable => (
+            CatalogError::KeyRejected => (
                 StatusCode::BAD_GATEWAY,
-                "OMDb is unavailable. Try again shortly.",
+                format!("{NAME} rejected the API key."),
+            ),
+            CatalogError::LimitReached => (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("The {NAME} request limit was reached."),
+            ),
+            CatalogError::NoResults => (
+                StatusCode::NOT_FOUND,
+                format!("{NAME} could not find this title."),
+            ),
+            #[cfg(not(feature = "tmdb"))]
+            CatalogError::TooManyResults => (
+                StatusCode::BAD_REQUEST,
+                "Too many matches. Try a more specific title.".into(),
+            ),
+            CatalogError::Unavailable => (
+                StatusCode::BAD_GATEWAY,
+                format!("{NAME} is unavailable. Try again shortly."),
             ),
         };
         Self::Message(status, message)
@@ -300,20 +306,36 @@ mod tests {
     #[tokio::test]
     async fn search_marks_saved_titles_and_removing_the_last_clears_the_list()
     -> Result<(), Box<dyn std::error::Error>> {
-        let omdb_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}/", omdb_listener.local_addr()?);
+        let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", provider_listener.local_addr()?);
+        #[cfg(not(feature = "tmdb"))]
         let mock = Router::new().route("/", get(mock_omdb));
-        tokio::spawn(async move { axum::serve(omdb_listener, mock).await });
+        #[cfg(feature = "tmdb")]
+        let mock = Router::new()
+            .route("/search/multi", get(|| async { Json(json!({
+                "results": [{"id": 42, "media_type": "movie", "title": "Example", "release_date": "2020-01-01"},
+                            {"id": 43, "media_type": "person", "name": "Ignored Person"}], "total_pages": 1
+            })) }))
+            .route("/movie/42", get(|| async { Json(json!({
+                "title": "Example", "release_date": "2020-01-01", "poster_path": "/poster.jpg",
+                "external_ids": {"imdb_id": "tt1234567"},
+                "release_dates": {"results": [{"iso_3166_1": "GB", "release_dates": [{"certification": "12", "type": 3}]},
+                    {"iso_3166_1": "US", "release_dates": [{"certification": "G", "type": 4}, {"certification": "PG", "type": 3}]}]}
+            })) }));
+        tokio::spawn(async move { axum::serve(provider_listener, mock).await });
 
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path().into())?;
-        let omdb = Omdb::new(Some("test-key".into()))?.with_test_endpoint(endpoint);
+        let catalog = Catalog::new(Some("test-key".into()))?.with_test_endpoint(endpoint);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move { axum::serve(listener, app(store, omdb)).await });
+        tokio::spawn(async move { axum::serve(listener, app(store, catalog)).await });
 
         let client = reqwest::Client::new();
         let search = format!("{base}/search?q=Example");
+        #[cfg(feature = "tmdb")]
+        let saved = format!("{base}/saved/movie-42");
+        #[cfg(not(feature = "tmdb"))]
         let saved = format!("{base}/saved/tt1234567");
         let results = client
             .get(&search)
@@ -323,6 +345,7 @@ mod tests {
             .text()
             .await?;
         assert!(results.contains("Example (2020)"));
+        assert!(!results.contains("Ignored Person"));
         assert!(!results.contains("In PG"));
 
         let added: Value = client
@@ -349,7 +372,7 @@ mod tests {
             .text()
             .await?;
         assert!(list.contains("https://www.imdb.com/title/tt1234567/"));
-        assert!(list.contains("https://example.com/poster.jpg"));
+        assert!(list.contains("/poster.jpg"));
 
         let removed: Value = client
             .delete(&saved)
@@ -372,6 +395,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(feature = "tmdb"))]
     async fn mock_omdb(
         Query(query): Query<std::collections::BTreeMap<String, String>>,
     ) -> Json<Value> {

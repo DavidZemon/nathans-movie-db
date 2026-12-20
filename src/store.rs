@@ -11,18 +11,39 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Title {
     pub imdb_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<String>,
     pub title: String,
     pub year: String,
     pub poster: Option<String>,
 }
 
+impl Title {
+    pub fn id(&self) -> &str {
+        if self.imdb_id.is_empty() {
+            self.tmdb_id.as_deref().unwrap_or_default()
+        } else {
+            &self.imdb_id
+        }
+    }
+
+    fn matches(&self, id: &str) -> bool {
+        self.id() == id || self.tmdb_id.as_deref() == Some(id)
+    }
+
+    pub fn tmdb_url(&self) -> Option<String> {
+        let (kind, id) = self.tmdb_id.as_deref()?.split_once('-')?;
+        Some(format!("https://www.themoviedb.org/{kind}/{id}"))
+    }
+}
+
 pub type Lists = BTreeMap<String, Vec<Title>>;
 
-pub fn saved_rating<'a>(lists: &'a Lists, imdb_id: &str) -> Option<&'a str> {
+pub fn saved_rating<'a>(lists: &'a Lists, id: &str) -> Option<&'a str> {
     lists.iter().find_map(|(rating, titles)| {
         titles
             .iter()
-            .any(|title| title.imdb_id == imdb_id)
+            .any(|title| title.matches(id))
             .then_some(rating.as_str())
     })
 }
@@ -68,12 +89,12 @@ impl Store {
         Ok(read(&lists))
     }
 
-    pub fn edit_list(&self, rating: &str, imdb_id: &str, action: ListAction) -> io::Result<bool> {
+    pub fn edit_list(&self, rating: &str, id: &str, action: ListAction) -> io::Result<bool> {
         self.edit(|lists| {
             let Some(titles) = lists.get_mut(rating) else {
                 return (false, false);
             };
-            let Some(index) = titles.iter().position(|title| title.imdb_id == imdb_id) else {
+            let Some(index) = titles.iter().position(|title| title.matches(id)) else {
                 return (true, false);
             };
             let direction = match action {
@@ -93,23 +114,35 @@ impl Store {
 
     pub fn add(&self, rating: String, title: Title) -> io::Result<()> {
         self.edit(|lists| {
-            if saved_rating(lists, &title.imdb_id).is_some() {
-                return ((), false);
+            if let Some(saved) = lists.values_mut().flatten().find(|saved| {
+                saved.matches(title.id())
+                    || title.tmdb_id.as_deref().is_some_and(|id| saved.matches(id))
+            }) {
+                let mut changed = false;
+                if saved.tmdb_id.is_none() && title.tmdb_id.is_some() {
+                    saved.tmdb_id = title.tmdb_id;
+                    changed = true;
+                }
+                if saved.imdb_id.is_empty() && !title.imdb_id.is_empty() {
+                    saved.imdb_id = title.imdb_id;
+                    changed = true;
+                }
+                return ((), changed);
             }
             lists.entry(rating).or_default().push(title);
             ((), true)
         })
     }
 
-    pub fn remove(&self, imdb_id: &str) -> io::Result<()> {
+    pub fn remove(&self, id: &str) -> io::Result<()> {
         self.edit(|lists| {
-            let Some(rating) = saved_rating(lists, imdb_id).map(str::to_owned) else {
+            let Some(rating) = saved_rating(lists, id).map(str::to_owned) else {
                 return ((), false);
             };
             let titles = lists
                 .get_mut(&rating)
                 .expect("rating was found in the lists");
-            titles.retain(|title| title.imdb_id != imdb_id);
+            titles.retain(|title| !title.matches(id));
             remove_empty_list(lists, &rating);
             ((), true)
         })
@@ -152,12 +185,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn links_a_tmdb_match_to_an_existing_imdb_entry() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("lists.json"),
+            r#"{"PG":[{"imdb_id":"tt1234567","title":"Example","year":"2020","poster":null}]}"#,
+        )?;
+        let store = Store::open(dir.path().into())?;
+        store.add(
+            "Unrated".into(),
+            Title {
+                imdb_id: "tt1234567".into(),
+                tmdb_id: Some("movie-42".into()),
+                title: "Example".into(),
+                year: "2020".into(),
+                poster: None,
+            },
+        )?;
+        let reopened = Store::open(dir.path().into())?;
+        reopened.read(|lists| {
+            assert_eq!(lists.len(), 1);
+            assert_eq!(lists["PG"].len(), 1);
+            assert_eq!(saved_rating(lists, "tt1234567"), Some("PG"));
+            assert_eq!(saved_rating(lists, "movie-42"), Some("PG"));
+        })
+    }
+
+    #[test]
     fn persists_moves_and_removes_empty_lists() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().into())?;
         for id in ["tt0000001", "tt0000002"] {
             let title = Title {
                 imdb_id: id.into(),
+                tmdb_id: None,
                 title: id.into(),
                 year: "2000".into(),
                 poster: None,

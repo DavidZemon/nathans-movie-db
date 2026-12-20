@@ -3,6 +3,11 @@ name = "nathans-movie-db"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["tmdb"]
+tmdb = []
+omdb = []
+
 [dependencies]
 askama = "0.16"
 axum = "0.8"

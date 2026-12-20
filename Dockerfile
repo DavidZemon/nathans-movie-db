@@ -6,7 +6,8 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src/ src/
 COPY templates/ templates/
 COPY static/ static/
-RUN cargo build --release --locked --target-dir /app/target
+ARG CATALOG=tmdb
+RUN cargo build --release --locked --no-default-features --features "$CATALOG" --target-dir /app/target
 
 FROM alpine:3.25
 RUN apk add --no-cache ca-certificates libgcc \

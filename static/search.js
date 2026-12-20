@@ -78,17 +78,17 @@ results.addEventListener('click', async event => {
     const row = button.closest('[data-id]');
     if (!row) return;
     const adding = button.hasAttribute('data-add');
-    const imdbId = row.dataset.id;
+    const id = row.dataset.id;
     mutationPending = true;
     button.disabled = true;
     status.textContent = adding ? 'Adding title…' : 'Removing title…';
     try {
-        const response = await checkResponse(await fetch(`/saved/${encodeURIComponent(imdbId)}`, {
+        const response = await checkResponse(await fetch(`/saved/${encodeURIComponent(id)}`, {
             method: adding ? 'POST' : 'DELETE',
         }));
         const update = await response.json();
         ratings.innerHTML = update.rating_buttons;
-        for (const match of results.querySelectorAll(`[data-id="${CSS.escape(imdbId)}"]`)) {
+        for (const match of results.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)) {
             match.querySelector('[data-add]').hidden = Boolean(update.rating);
             match.querySelector('[data-saved]').hidden = !update.rating;
             if (update.rating) {

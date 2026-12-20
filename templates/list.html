@@ -13,8 +13,12 @@
         {% endif %}
         <div>
             <h2 class="h5">{{ title.title }} ({{ title.year }})</h2>
+            {% if !title.imdb_id.is_empty() %}
             <a href="https://www.imdb.com/title/{{ title.imdb_id }}/">IMDb</a>
-            <form method="post" action="/list/{{ title.imdb_id }}" class="d-flex flex-wrap gap-2 mt-2">
+            {% else if let Some(url) = title.tmdb_url() %}
+            <a href="{{ url }}">TMDb</a>
+            {% endif %}
+            <form method="post" action="/list/{{ title.id() }}" class="d-flex flex-wrap gap-2 mt-2">
                 <input type="hidden" name="rating" value="{{ rating.name }}">
                 <button class="btn btn-sm btn-outline-light" name="action" value="up" {% if loop.first %}disabled{% endif %}>Up</button>
                 <button class="btn btn-sm btn-outline-light" name="action" value="down" {% if loop.last %}disabled{% endif %}>Down</button>

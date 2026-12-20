@@ -3,7 +3,10 @@ use std::time::Duration;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::store::Title;
+use crate::{
+    catalog::{CatalogError as OmdbError, SearchHit},
+    store::Title,
+};
 
 pub struct Omdb {
     client: Client,
@@ -13,7 +16,7 @@ pub struct Omdb {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub struct SearchHit {
+struct OmdbHit {
     pub title: String,
     pub year: String,
     #[serde(rename = "imdbID")]
@@ -25,7 +28,7 @@ pub struct SearchHit {
 #[derive(Deserialize)]
 struct SearchResults {
     #[serde(rename = "Search")]
-    hits: Vec<SearchHit>,
+    hits: Vec<OmdbHit>,
     #[serde(rename = "totalResults")]
     total: String,
 }
@@ -34,7 +37,7 @@ struct SearchResults {
 #[serde(rename_all = "PascalCase")]
 struct Details {
     #[serde(flatten)]
-    hit: SearchHit,
+    hit: OmdbHit,
     rated: Option<String>,
     poster: Option<String>,
 }
@@ -50,16 +53,6 @@ enum Reply<T> {
         #[serde(rename = "Error")]
         error: String,
     },
-}
-
-#[derive(Debug, PartialEq)]
-pub enum OmdbError {
-    MissingKey,
-    KeyRejected,
-    LimitReached,
-    NoResults,
-    TooManyResults,
-    Unavailable,
 }
 
 impl Omdb {
@@ -102,7 +95,12 @@ impl Omdb {
         let hits = results
             .hits
             .into_iter()
-            .filter(SearchHit::supported)
+            .filter(OmdbHit::supported)
+            .map(|hit| SearchHit {
+                id: hit.imdb_id,
+                title: hit.title,
+                year: hit.year,
+            })
             .collect();
         Ok((hits, more))
     }
@@ -175,7 +173,7 @@ impl Omdb {
     }
 }
 
-impl SearchHit {
+impl OmdbHit {
     fn supported(&self) -> bool {
         matches!(self.kind.as_str(), "movie" | "series") && valid_imdb_id(&self.imdb_id)
     }
@@ -195,6 +193,7 @@ impl Details {
             rating.into(),
             Title {
                 imdb_id: self.hit.imdb_id,
+                tmdb_id: None,
                 title: self.hit.title,
                 year: self.hit.year,
                 poster,

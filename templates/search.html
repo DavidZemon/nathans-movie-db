@@ -5,7 +5,7 @@
 {% else %}
 <ul class="list-group mt-2">
     {% for result in results %}
-    <li class="list-group-item d-flex flex-wrap gap-2 align-items-center" data-id="{{ result.hit.imdb_id }}">
+    <li class="list-group-item d-flex flex-wrap gap-2 align-items-center" data-id="{{ result.hit.id }}">
         <button type="button" class="btn btn-link p-0 text-start" data-add {% if result.rating.is_some() %}hidden{% endif %}>{{ result.hit.title }} ({{ result.hit.year }})</button>
         <div data-saved {% if result.rating.is_none() %}hidden{% endif %}>
             <div class="d-flex flex-wrap gap-2 align-items-center">
