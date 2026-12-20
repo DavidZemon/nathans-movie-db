@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{Catalog, CatalogError, KEY_ENV, NAME, SearchHit, valid_search_id},
-    store::{ListAction, Lists, Store, Title, saved_rating},
+    store::{ListAction, ListEntry, Lists, Store, Title, saved_rating},
 };
 
 #[derive(Clone)]
@@ -49,7 +49,17 @@ struct SearchResult {
 #[template(path = "list.html")]
 struct ListPage {
     rating: RatingLink,
-    titles: Vec<Title>,
+    entries: Vec<ListEntry>,
+}
+
+#[derive(Template)]
+#[template(path = "merge.html")]
+struct MergePage {
+    rating: RatingLink,
+    movie: Title,
+    query: String,
+    series: Vec<String>,
+    suggested: String,
 }
 
 #[derive(Serialize)]
@@ -82,6 +92,35 @@ struct EditForm {
 }
 
 #[derive(Deserialize)]
+struct SeriesMoveForm {
+    rating: String,
+    title: String,
+    action: ListAction,
+}
+
+#[derive(Deserialize)]
+struct MergeQuery {
+    rating: String,
+    id: String,
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MergeForm {
+    rating: String,
+    id: String,
+    title: String,
+    action: MergeAction,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MergeAction {
+    Create,
+    Existing,
+}
+
+#[derive(Deserialize)]
 struct SearchQuery {
     q: String,
     page: Option<u32>,
@@ -100,6 +139,8 @@ pub fn app(store: Store, catalog: Catalog) -> Router {
         .route("/saved/{id}", post(save).delete(remove))
         .route("/list", get(list))
         .route("/list/{id}", post(edit_list))
+        .route("/series/move", post(move_series))
+        .route("/merge", get(merge_page).post(merge))
         .route("/assets/darkly.css", get(darkly))
         .route("/assets/search.js", get(search_js))
         .with_state(AppState {
@@ -121,16 +162,129 @@ async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, WebError> {
-    let titles = state
+    let entries = state
         .store
         .read(|lists| lists.get(&query.rating).cloned())?;
-    let Some(titles) = titles else {
+    let Some(entries) = entries else {
         return Ok(Redirect::to("/").into_response());
     };
     render(ListPage {
         rating: RatingLink::new(&query.rating),
-        titles,
+        entries,
     })
+}
+
+async fn move_series(
+    State(state): State<AppState>,
+    Form(form): Form<SeriesMoveForm>,
+) -> Result<Redirect, WebError> {
+    let rating = RatingLink::new(&form.rating);
+    let exists = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .move_series(&form.rating, &form.title, form.action)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(Redirect::to(if exists { &rating.href } else { "/" }))
+}
+
+async fn merge_page(
+    State(state): State<AppState>,
+    Query(query): Query<MergeQuery>,
+) -> Result<Response, WebError> {
+    let term = query.q.as_deref().unwrap_or_default().trim().to_lowercase();
+    let (movie, series) = state.store.read(|lists| {
+        let movie = lists
+            .get(&query.rating)
+            .into_iter()
+            .flatten()
+            .flat_map(ListEntry::titles)
+            .find(|movie| movie.id() == query.id && movie.can_merge())
+            .cloned();
+        let mut series: Vec<_> = lists
+            .values()
+            .flatten()
+            .filter_map(ListEntry::series_title)
+            .filter(|title| title.to_lowercase().contains(&term))
+            .map(str::to_owned)
+            .collect();
+        series.sort_by_key(|title| title.to_lowercase());
+        series.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
+        (movie, series)
+    })?;
+    let Some(movie) = movie else {
+        return Err(WebError::Message(
+            StatusCode::NOT_FOUND,
+            "Movie not found in this list.".into(),
+        ));
+    };
+    let suggested = String::new();
+    #[cfg(feature = "tmdb")]
+    let suggested = if query.q.is_none()
+        && let Some(number) = movie
+            .tmdb_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("movie-"))
+        && number.parse::<u64>().is_ok()
+        && let Some(name) = state.catalog.collection_name(number).await
+    {
+        let short_name = name.strip_suffix(" Collection").unwrap_or(&name);
+        series
+            .iter()
+            .find(|title| {
+                title.eq_ignore_ascii_case(short_name) || title.eq_ignore_ascii_case(&name)
+            })
+            .cloned()
+            .unwrap_or_else(|| short_name.to_owned())
+    } else {
+        suggested
+    };
+    render(MergePage {
+        rating: RatingLink::new(&query.rating),
+        movie,
+        query: query.q.unwrap_or_default(),
+        series,
+        suggested,
+    })
+}
+
+async fn merge(
+    State(state): State<AppState>,
+    Form(form): Form<MergeForm>,
+) -> Result<Redirect, WebError> {
+    let create = matches!(form.action, MergeAction::Create);
+    let name = form.title.trim();
+    if create
+        && (name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control))
+    {
+        return Err(WebError::Message(
+            StatusCode::BAD_REQUEST,
+            "Enter a series title of up to 120 characters.".into(),
+        ));
+    }
+    let rating = RatingLink::new(&form.rating);
+    let merged = tokio::task::spawn_blocking(move || {
+        state.store.merge(
+            &form.rating,
+            &form.id,
+            if create {
+                form.title.trim()
+            } else {
+                &form.title
+            },
+            create,
+        )
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if !merged {
+        return Err(WebError::Message(
+            StatusCode::NOT_FOUND,
+            "The movie or series could not be found.".into(),
+        ));
+    }
+    Ok(Redirect::to(&rating.href))
 }
 
 async fn edit_list(

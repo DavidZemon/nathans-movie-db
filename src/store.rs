@@ -16,6 +16,8 @@ pub struct Title {
     pub title: String,
     pub year: String,
     pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_tv: bool,
 }
 
 impl Title {
@@ -35,14 +37,78 @@ impl Title {
         let (kind, id) = self.tmdb_id.as_deref()?.split_once('-')?;
         Some(format!("https://www.themoviedb.org/{kind}/{id}"))
     }
+
+    pub fn can_merge(&self) -> bool {
+        !self.is_tv
+            && !self
+                .tmdb_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("tv-"))
+    }
 }
 
-pub type Lists = BTreeMap<String, Vec<Title>>;
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type")]
+pub enum ListEntry {
+    Series {
+        #[serde(default)]
+        title: String,
+        entries: Vec<Title>,
+    },
+    Item(Title),
+}
+
+impl ListEntry {
+    pub fn series_title(&self) -> Option<&str> {
+        match self {
+            Self::Series { title, .. } => Some(title),
+            Self::Item(_) => None,
+        }
+    }
+
+    pub fn titles(&self) -> &[Title] {
+        match self {
+            Self::Series { entries, .. } => entries,
+            Self::Item(title) => std::slice::from_ref(title),
+        }
+    }
+
+    fn titles_mut(&mut self) -> &mut [Title] {
+        match self {
+            Self::Series { entries, .. } => entries,
+            Self::Item(title) => std::slice::from_mut(title),
+        }
+    }
+}
+
+fn read_lists(file: File) -> io::Result<Lists> {
+    let lists: BTreeMap<String, Vec<serde_json::Value>> =
+        serde_json::from_reader(io::BufReader::new(file))?;
+    lists
+        .into_iter()
+        .map(|(rating, values)| {
+            let entries = values
+                .into_iter()
+                .map(|value| {
+                    if value.get("type").is_some() {
+                        serde_json::from_value(value)
+                    } else {
+                        serde_json::from_value(value).map(ListEntry::Item)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((rating, entries))
+        })
+        .collect()
+}
+
+pub type Lists = BTreeMap<String, Vec<ListEntry>>;
 
 pub fn saved_rating<'a>(lists: &'a Lists, id: &str) -> Option<&'a str> {
     lists.iter().find_map(|(rating, titles)| {
         titles
             .iter()
+            .flat_map(ListEntry::titles)
             .any(|title| title.matches(id))
             .then_some(rating.as_str())
     })
@@ -69,11 +135,21 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let path = dir.join("lists.json");
         let mut lists: Lists = match File::open(&path) {
-            Ok(file) => serde_json::from_reader(io::BufReader::new(file))?,
+            Ok(file) => read_lists(file)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Lists::new(),
             Err(error) => return Err(error),
         };
-        lists.retain(|_, titles| !titles.is_empty());
+        lists.retain(|_, entries| {
+            entries.retain(|entry| !entry.titles().is_empty());
+            for entry in entries.iter_mut() {
+                if let ListEntry::Series { title, entries } = entry
+                    && title.is_empty()
+                {
+                    *title = entries[0].title.clone();
+                }
+            }
+            !entries.is_empty()
+        });
         Ok(Self(Arc::new(StoreInner {
             path,
             lists: Mutex::new(lists),
@@ -91,33 +167,45 @@ impl Store {
 
     pub fn edit_list(&self, rating: &str, id: &str, action: ListAction) -> io::Result<bool> {
         self.edit(|lists| {
-            let Some(titles) = lists.get_mut(rating) else {
+            let Some(entries) = lists.get_mut(rating) else {
                 return (false, false);
             };
-            let Some(index) = titles.iter().position(|title| title.matches(id)) else {
+            let Some(index) = entries
+                .iter()
+                .position(|entry| entry.titles().iter().any(|title| title.matches(id)))
+            else {
                 return (true, false);
             };
-            let direction = match action {
-                ListAction::Up => index.checked_sub(1),
-                ListAction::Down => Some(index + 1).filter(|next| *next < titles.len()),
-                ListAction::Remove => {
-                    titles.remove(index);
-                    return (remove_empty_list(lists, rating), true);
+            if let ListEntry::Series {
+                entries: members, ..
+            } = &mut entries[index]
+            {
+                let member = members
+                    .iter()
+                    .position(|title| title.matches(id))
+                    .expect("member was found");
+                let changed = edit_entries(members, member, action);
+                if members.is_empty() {
+                    entries.remove(index);
                 }
-            };
-            if let Some(other) = direction {
-                titles.swap(index, other);
+                return (remove_empty_list(lists, rating), changed);
             }
-            (true, direction.is_some())
+            let changed = edit_entries(entries, index, action);
+            (remove_empty_list(lists, rating), changed)
         })
     }
 
     pub fn add(&self, rating: String, title: Title) -> io::Result<()> {
         self.edit(|lists| {
-            if let Some(saved) = lists.values_mut().flatten().find(|saved| {
-                saved.matches(title.id())
-                    || title.tmdb_id.as_deref().is_some_and(|id| saved.matches(id))
-            }) {
+            if let Some(saved) = lists
+                .values_mut()
+                .flatten()
+                .flat_map(ListEntry::titles_mut)
+                .find(|saved| {
+                    saved.matches(title.id())
+                        || title.tmdb_id.as_deref().is_some_and(|id| saved.matches(id))
+                })
+            {
                 let mut changed = false;
                 if saved.tmdb_id.is_none() && title.tmdb_id.is_some() {
                     saved.tmdb_id = title.tmdb_id;
@@ -129,7 +217,10 @@ impl Store {
                 }
                 return ((), changed);
             }
-            lists.entry(rating).or_default().push(title);
+            lists
+                .entry(rating)
+                .or_default()
+                .push(ListEntry::Item(title));
             ((), true)
         })
     }
@@ -139,12 +230,94 @@ impl Store {
             let Some(rating) = saved_rating(lists, id).map(str::to_owned) else {
                 return ((), false);
             };
-            let titles = lists
-                .get_mut(&rating)
-                .expect("rating was found in the lists");
-            titles.retain(|title| !title.matches(id));
+            let entries = lists.get_mut(&rating).expect("rating was found");
+            entries.retain_mut(|entry| match entry {
+                ListEntry::Item(item) => !item.matches(id),
+                ListEntry::Series { entries, .. } => {
+                    entries.retain(|item| !item.matches(id));
+                    !entries.is_empty()
+                }
+            });
             remove_empty_list(lists, &rating);
             ((), true)
+        })
+    }
+
+    pub fn move_series(&self, rating: &str, title: &str, action: ListAction) -> io::Result<bool> {
+        self.edit(|lists| {
+            let Some(entries) = lists.get_mut(rating) else {
+                return (false, false);
+            };
+            if matches!(action, ListAction::Remove) {
+                return (true, false);
+            }
+            let changed = entries
+                .iter()
+                .position(|entry| entry.series_title() == Some(title))
+                .is_some_and(|index| edit_entries(entries, index, action));
+            (remove_empty_list(lists, rating), changed)
+        })
+    }
+
+    pub fn merge(&self, rating: &str, id: &str, title: &str, create: bool) -> io::Result<bool> {
+        self.edit(|lists| {
+            let series = lists
+                .values()
+                .flatten()
+                .filter_map(ListEntry::series_title)
+                .find(|name| name.to_lowercase() == title.to_lowercase());
+            let name = match (series, create) {
+                (Some(name), _) => name.to_owned(),
+                (None, true) => title.to_owned(),
+                (None, false) => return (false, false),
+            };
+            let Some(entries) = lists.get_mut(rating) else {
+                return (false, false);
+            };
+            let Some(source) = entries.iter().position(|entry| {
+                entry
+                    .titles()
+                    .iter()
+                    .any(|item| item.matches(id) && item.can_merge())
+            }) else {
+                return (false, false);
+            };
+            if entries[source].series_title() == Some(&name) {
+                return (true, false);
+            }
+            let item = match &mut entries[source] {
+                ListEntry::Item(item) => item.clone(),
+                ListEntry::Series {
+                    entries: members, ..
+                } => {
+                    let index = members
+                        .iter()
+                        .position(|item| item.matches(id))
+                        .expect("member was found");
+                    members.remove(index)
+                }
+            };
+            if matches!(entries[source], ListEntry::Item(_)) || entries[source].titles().is_empty()
+            {
+                entries.remove(source);
+            }
+            if let Some(ListEntry::Series {
+                entries: members, ..
+            }) = entries
+                .iter_mut()
+                .find(|entry| entry.series_title() == Some(&name))
+            {
+                members.push(item);
+            } else {
+                entries.insert(
+                    source,
+                    ListEntry::Series {
+                        title: name,
+                        entries: vec![item],
+                    },
+                );
+            }
+            (true, true)
         })
     }
 
@@ -172,6 +345,21 @@ impl Store {
     }
 }
 
+fn edit_entries<T>(entries: &mut Vec<T>, index: usize, action: ListAction) -> bool {
+    let other = match action {
+        ListAction::Up => index.checked_sub(1),
+        ListAction::Down => Some(index + 1).filter(|next| *next < entries.len()),
+        ListAction::Remove => {
+            entries.remove(index);
+            return true;
+        }
+    };
+    if let Some(other) = other {
+        entries.swap(index, other);
+    }
+    other.is_some()
+}
+
 fn remove_empty_list(lists: &mut Lists, rating: &str) -> bool {
     if lists.get(rating).is_some_and(Vec::is_empty) {
         lists.remove(rating);
@@ -183,6 +371,35 @@ fn remove_empty_list(lists: &mut Lists, rating: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_mixed_format_entries_without_changing_ratings() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("lists.json"),
+            r#"{
+            "PG": [
+                {"type":"Series","title":"Example Series","entries":[{"imdb_id":"tt1234567","title":"First","year":"2020"}]},
+                {"type":"Item","imdb_id":"tt1234568","title":"Second","year":"2021"}
+            ],
+            "PG-13": [{"imdb_id":"tt1234569","title":"Third","year":"2022"}]
+        }"#,
+        )?;
+        let store = Store::open(dir.path().into())?;
+        assert!(store.merge("PG", "tt1234568", "Example Series", false)?);
+        assert!(store.merge("PG-13", "tt1234569", "example series", false)?);
+        store.edit_list("PG", "tt1234568", ListAction::Up)?;
+        let reopened = Store::open(dir.path().into())?;
+        reopened.read(|lists| {
+            assert_eq!(lists["PG"].len(), 1);
+            assert_eq!(lists["PG"][0].titles()[0].title, "Second");
+            assert_eq!(lists["PG-13"][0].series_title(), Some("Example Series"));
+            assert_eq!(saved_rating(lists, "tt1234569"), Some("PG-13"));
+        })?;
+        reopened.remove("tt1234569")?;
+        assert!(reopened.read(|lists| !lists.contains_key("PG-13"))?);
+        Ok(())
+    }
 
     #[test]
     fn links_a_tmdb_match_to_an_existing_imdb_entry() -> io::Result<()> {
@@ -200,6 +417,7 @@ mod tests {
                 title: "Example".into(),
                 year: "2020".into(),
                 poster: None,
+                is_tv: false,
             },
         )?;
         let reopened = Store::open(dir.path().into())?;
@@ -222,6 +440,7 @@ mod tests {
                 title: id.into(),
                 year: "2000".into(),
                 poster: None,
+                is_tv: false,
             };
             store.add("PG".into(), title.clone())?;
             store.add("G".into(), title)?;
@@ -230,7 +449,7 @@ mod tests {
         store.edit_list("PG", "tt0000002", ListAction::Up)?;
         let reopened = Store::open(dir.path().into())?;
         assert_eq!(
-            reopened.read(|lists| lists["PG"][0].imdb_id.clone())?,
+            reopened.read(|lists| lists["PG"][0].titles()[0].imdb_id.clone())?,
             "tt0000002"
         );
         assert!(reopened.edit_list("PG", "tt0000001", ListAction::Remove)?);

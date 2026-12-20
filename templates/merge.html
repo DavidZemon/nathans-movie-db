@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Merge · Nathan's Movie DB{% endblock %}
+
+{% block content %}
+<a href="{{ rating.href }}" class="btn btn-outline-light mb-3">Back to {{ rating.name }}</a>
+<h1>Merge {{ movie.title }} ({{ movie.year }})</h1>
+<form method="get" action="/merge" role="search" class="d-flex flex-wrap gap-2 my-3">
+    <input type="hidden" name="rating" value="{{ rating.name }}">
+    <input type="hidden" name="id" value="{{ movie.id() }}">
+    <input name="q" type="search" value="{{ query }}" aria-label="Search saved series" placeholder="Search saved series" class="form-control">
+    <button class="btn btn-outline-light">Search</button>
+</form>
+<form method="post" action="/merge" class="border rounded p-3 mb-3">
+    <input type="hidden" name="rating" value="{{ rating.name }}">
+    <input type="hidden" name="id" value="{{ movie.id() }}">
+    <label for="series-title" class="form-label">New series title</label>
+    <input id="series-title" name="title" value="{{ suggested }}" class="form-control mb-2" maxlength="120" required>
+    {% if !suggested.is_empty() %}<p class="text-body-secondary mb-2">Suggested by TMDb: {{ suggested }}</p>{% endif %}
+    <button class="btn btn-primary" name="action" value="create">Create new series</button>
+</form>
+{% for name in series %}
+<form method="post" action="/merge" class="mb-2">
+    <input type="hidden" name="rating" value="{{ rating.name }}">
+    <input type="hidden" name="id" value="{{ movie.id() }}">
+    <input type="hidden" name="title" value="{{ name }}">
+    <button class="btn btn-outline-light" name="action" value="existing">Merge into {{ name }}</button>
+</form>
+{% else %}
+<p class="text-body-secondary">No matching saved series.</p>
+{% endfor %}
+{% endblock %}

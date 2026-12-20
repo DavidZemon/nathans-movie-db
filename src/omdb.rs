@@ -192,6 +192,7 @@ impl Details {
         (
             rating.into(),
             Title {
+                is_tv: self.hit.kind == "series",
                 imdb_id: self.hit.imdb_id,
                 tmdb_id: None,
                 title: self.hit.title,

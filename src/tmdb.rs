@@ -59,6 +59,16 @@ struct ExternalIds {
 }
 
 #[derive(Deserialize)]
+struct MovieCollection {
+    belongs_to_collection: Option<Collection>,
+}
+
+#[derive(Deserialize)]
+struct Collection {
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct RegionalResults<T> {
     results: Vec<T>,
 }
@@ -173,6 +183,7 @@ impl Tmdb {
         Ok((
             rating,
             Title {
+                is_tv: kind == "tv",
                 imdb_id: details
                     .external_ids
                     .imdb_id
@@ -195,6 +206,11 @@ impl Tmdb {
                     .map(|path| format!("https://image.tmdb.org/t/p/w185{path}")),
             },
         ))
+    }
+
+    pub async fn collection_name(&self, movie_id: &str) -> Option<String> {
+        let movie: MovieCollection = self.request(&format!("movie/{movie_id}"), &[]).await.ok()?;
+        Some(movie.belongs_to_collection?.name)
     }
 
     async fn request<T: DeserializeOwned>(

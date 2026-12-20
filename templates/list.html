@@ -1,30 +1,64 @@
 {% extends "base.html" %}
 
+{% macro movie(title, rating, first, last) %}
+<div class="d-flex gap-3 align-items-start">
+    {% if let Some(poster) = title.poster %}
+    <img src="{{ poster }}" width="64" alt="" loading="lazy" referrerpolicy="no-referrer" class="rounded mt-1">
+    {% endif %}
+    <div>
+        <p class="h5">{{ title.title }} ({{ title.year }})</p>
+        {% if !title.imdb_id.is_empty() %}
+        <a href="https://www.imdb.com/title/{{ title.imdb_id }}/">IMDb</a>
+        {% else if let Some(url) = title.tmdb_url() %}
+        <a href="{{ url }}">TMDb</a>
+        {% endif %}
+        <div class="d-flex flex-wrap gap-2 mt-2">
+            <form method="post" action="/list/{{ title.id() }}" class="d-flex flex-wrap gap-2">
+                <input type="hidden" name="rating" value="{{ rating.name }}">
+                <button class="btn btn-sm btn-outline-light" name="action" value="up" {% if first %}disabled{% endif %}>Up</button>
+                <button class="btn btn-sm btn-outline-light" name="action" value="down" {% if last %}disabled{% endif %}>Down</button>
+                <button class="btn btn-sm btn-outline-danger" name="action" value="remove">Remove</button>
+            </form>
+            {% if title.can_merge() %}
+            <form method="get" action="/merge">
+                <input type="hidden" name="rating" value="{{ rating.name }}">
+                <input type="hidden" name="id" value="{{ title.id() }}">
+                <button class="btn btn-sm btn-outline-light">Merge</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
 {% block title %}{{ rating.name }} · Nathan's Movie DB{% endblock %}
 
 {% block content %}
 <a href="/" class="btn btn-outline-light mb-3">Back to search</a>
 <h1>{{ rating.name }}</h1>
 <ol class="list-group list-group-numbered mt-3">
-    {% for title in titles %}
+    {% for entry in entries %}
     <li class="list-group-item d-flex gap-3 align-items-start">
-        {% if let Some(poster) = title.poster %}
-        <img src="{{ poster }}" width="64" alt="" loading="lazy" referrerpolicy="no-referrer" class="rounded mt-1">
-        {% endif %}
-        <div>
-            <h2 class="h5">{{ title.title }} ({{ title.year }})</h2>
-            {% if !title.imdb_id.is_empty() %}
-            <a href="https://www.imdb.com/title/{{ title.imdb_id }}/">IMDb</a>
-            {% else if let Some(url) = title.tmdb_url() %}
-            <a href="{{ url }}">TMDb</a>
-            {% endif %}
-            <form method="post" action="/list/{{ title.id() }}" class="d-flex flex-wrap gap-2 mt-2">
+        {% if let Some(name) = entry.series_title() %}
+        <div class="flex-grow-1">
+            <h2 class="h5">{{ name }}</h2>
+            <form method="post" action="/series/move" class="d-flex flex-wrap gap-2 mb-3">
                 <input type="hidden" name="rating" value="{{ rating.name }}">
-                <button class="btn btn-sm btn-outline-light" name="action" value="up" {% if loop.first %}disabled{% endif %}>Up</button>
-                <button class="btn btn-sm btn-outline-light" name="action" value="down" {% if loop.last %}disabled{% endif %}>Down</button>
-                <button class="btn btn-sm btn-outline-danger" name="action" value="remove">Remove</button>
+                <input type="hidden" name="title" value="{{ name }}">
+                <button class="btn btn-sm btn-outline-light" name="action" value="up" {% if loop.first %}disabled{% endif %}>Series up</button>
+                <button class="btn btn-sm btn-outline-light" name="action" value="down" {% if loop.last %}disabled{% endif %}>Series down</button>
             </form>
+            <ol class="list-group list-group-numbered">
+                {% for title in entry.titles() %}
+                <li class="list-group-item d-flex gap-3 align-items-start">
+                    {% call movie(title, rating, loop.first, loop.last) %}{% endcall %}
+                </li>
+                {% endfor %}
+            </ol>
         </div>
+        {% else %}
+        {% call movie(entry.titles()[0], rating, loop.first, loop.last) %}{% endcall %}
+        {% endif %}
     </li>
     {% endfor %}
 </ol>

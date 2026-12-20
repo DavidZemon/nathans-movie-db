@@ -12,6 +12,17 @@ Lists are created on the first add and disappear when their last title is
 removed. Movie and TV ratings are separate (for example, `PG` and `TV-PG`), and
 titles without a content rating go in **Unrated**.
 
+Use **Merge** next to a movie to search saved series by name or create a new
+series. With TMDb, the merge page suggests a name when the movie belongs to
+a TMDb collection. Movies stay in their own rating lists: a series spanning
+multiple ratings appears in each of those lists. Use **Series up** and
+**Series down** to move the group, or the movie's own buttons to set its
+position within the group.
+
+In `lists.json`, a standalone movie is a flat `{"type":"Item", ...}` object.
+A group is `{"type":"Series", "title":"Star Wars", "entries":[...]}`, with
+flat movie objects inside `entries`. Existing untagged movies still load.
+
 ## Local use
 
 Install [rustup](https://rustup.rs/) to use the Rust version pinned in
