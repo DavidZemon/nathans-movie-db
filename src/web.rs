@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{Catalog, CatalogError, KEY_ENV, NAME, SearchHit, valid_search_id},
-    store::{ListAction, ListEntry, Lists, Store, Title, saved_rating},
+    store::{ListAction, ListEntry, Lists, Store, Title, maturity, saved_rating},
 };
 
 #[derive(Clone)]
@@ -24,13 +24,18 @@ struct AppState {
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomePage {
-    ratings: Vec<RatingLink>,
+    ratings: Vec<RatingRow>,
 }
 
 #[derive(Template)]
 #[template(path = "ratings.html")]
 struct RatingButtons {
-    ratings: Vec<RatingLink>,
+    ratings: Vec<RatingRow>,
+}
+
+struct RatingRow {
+    label: &'static str,
+    links: Vec<RatingLink>,
 }
 
 #[derive(Template)]
@@ -155,8 +160,38 @@ async fn home(State(state): State<AppState>) -> Result<Response, WebError> {
     render(HomePage { ratings })
 }
 
-fn rating_links(lists: &Lists) -> Vec<RatingLink> {
-    lists.keys().map(|name| RatingLink::new(name)).collect()
+fn rating_links(lists: &Lists) -> Vec<RatingRow> {
+    let mut movies = Vec::new();
+    let mut tv = Vec::new();
+    for (rating, entries) in lists {
+        if rating.to_ascii_uppercase().starts_with("TV-") {
+            tv.push(RatingLink::new(rating));
+            continue;
+        }
+        let titles = || entries.iter().flat_map(ListEntry::titles);
+        if titles().any(Title::can_merge) {
+            movies.push(RatingLink::new(rating));
+        }
+        if titles().any(|title| !title.can_merge()) {
+            tv.push(RatingLink::new(rating));
+        }
+    }
+    movies.sort_by_key(|link| maturity(&link.name));
+    tv.sort_by_key(|link| match link.name.to_ascii_uppercase().as_str() {
+        "TV-Y" => 0,
+        "TV-Y7" => 1,
+        "TV-Y7-FV" => 2,
+        "TV-G" => 3,
+        "TV-PG" => 4,
+        "TV-14" => 5,
+        "TV-MA" => 6,
+        _ => 7,
+    });
+    [("Movies", movies), ("TV shows", tv)]
+        .into_iter()
+        .filter(|(_, links)| !links.is_empty())
+        .map(|(label, links)| RatingRow { label, links })
+        .collect()
 }
 
 async fn list(
@@ -463,6 +498,25 @@ impl IntoResponse for WebError {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn groups_rating_buttons_and_orders_each_row_by_maturity() -> serde_json::Result<()> {
+        let movie = json!({"type":"Item", "imdb_id":"tt1234567", "title":"Example", "year":"2020"});
+        let lists: Lists = serde_json::from_value(json!({
+            "R": [movie], "G": [movie], "PG-13": [movie], "PG": [movie],
+            "TV-MA": [movie], "TV-Y7": [movie], "TV-Y": [movie], "TV-G": [movie]
+        }))?;
+        let rows = rating_links(&lists);
+        let names = |row: &RatingRow| {
+            row.links
+                .iter()
+                .map(|link| link.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&rows[0]), ["G", "PG", "PG-13", "R"]);
+        assert_eq!(names(&rows[1]), ["TV-Y", "TV-Y7", "TV-G", "TV-MA"]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn search_marks_saved_titles_and_removing_the_last_clears_the_list()

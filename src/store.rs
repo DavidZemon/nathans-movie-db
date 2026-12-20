@@ -362,7 +362,7 @@ impl Store {
     }
 }
 
-fn maturity(rating: &str) -> u8 {
+pub fn maturity(rating: &str) -> u8 {
     match rating.trim().to_ascii_uppercase().as_str() {
         "G" | "TV-Y" => 0,
         "TV-Y7" | "TV-Y7-FV" | "TV-G" => 1,
