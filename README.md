@@ -15,7 +15,8 @@ titles without a content rating go in **Unrated**.
 Use **Merge** next to a movie to search saved series by name or create a new
 series. With TMDb, the merge page suggests a name when the movie belongs to
 a TMDb collection. Movies stay in their own rating lists: a series spanning
-multiple ratings appears in each of those lists. Use **Series up** and
+multiple ratings appears in each of those lists. Click the series row, which
+uses the first movie's poster, to expand its movies. Use **Series up** and
 **Series down** to move the group, or the movie's own buttons to set its
 position within the group.
 
