@@ -18,6 +18,15 @@ pub struct Title {
 
 pub type Lists = BTreeMap<String, Vec<Title>>;
 
+pub fn saved_rating<'a>(lists: &'a Lists, imdb_id: &str) -> Option<&'a str> {
+    lists.iter().find_map(|(rating, titles)| {
+        titles
+            .iter()
+            .any(|title| title.imdb_id == imdb_id)
+            .then_some(rating.as_str())
+    })
+}
+
 #[derive(Clone)]
 pub struct Store(Arc<StoreInner>);
 
@@ -72,11 +81,7 @@ impl Store {
                 ListAction::Down => Some(index + 1).filter(|next| *next < titles.len()),
                 ListAction::Remove => {
                     titles.remove(index);
-                    if titles.is_empty() {
-                        lists.remove(rating);
-                        return (false, true);
-                    }
-                    return (true, true);
+                    return (remove_empty_list(lists, rating), true);
                 }
             };
             if let Some(other) = direction {
@@ -86,7 +91,31 @@ impl Store {
         })
     }
 
-    pub fn edit<T>(&self, change: impl FnOnce(&mut Lists) -> (T, bool)) -> io::Result<T> {
+    pub fn add(&self, rating: String, title: Title) -> io::Result<()> {
+        self.edit(|lists| {
+            if saved_rating(lists, &title.imdb_id).is_some() {
+                return ((), false);
+            }
+            lists.entry(rating).or_default().push(title);
+            ((), true)
+        })
+    }
+
+    pub fn remove(&self, imdb_id: &str) -> io::Result<()> {
+        self.edit(|lists| {
+            let Some(rating) = saved_rating(lists, imdb_id).map(str::to_owned) else {
+                return ((), false);
+            };
+            let titles = lists
+                .get_mut(&rating)
+                .expect("rating was found in the lists");
+            titles.retain(|title| title.imdb_id != imdb_id);
+            remove_empty_list(lists, &rating);
+            ((), true)
+        })
+    }
+
+    fn edit<T>(&self, change: impl FnOnce(&mut Lists) -> (T, bool)) -> io::Result<T> {
         let mut current = self
             .0
             .lists
@@ -110,6 +139,14 @@ impl Store {
     }
 }
 
+fn remove_empty_list(lists: &mut Lists, rating: &str) -> bool {
+    if lists.get(rating).is_some_and(Vec::is_empty) {
+        lists.remove(rating);
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,21 +155,17 @@ mod tests {
     fn persists_moves_and_removes_empty_lists() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().into())?;
-        store.edit(|lists| {
-            lists.insert(
-                "PG".into(),
-                ["tt0000001", "tt0000002"]
-                    .into_iter()
-                    .map(|id| Title {
-                        imdb_id: id.into(),
-                        title: id.into(),
-                        year: "2000".into(),
-                        poster: None,
-                    })
-                    .collect(),
-            );
-            ((), true)
-        })?;
+        for id in ["tt0000001", "tt0000002"] {
+            let title = Title {
+                imdb_id: id.into(),
+                title: id.into(),
+                year: "2000".into(),
+                poster: None,
+            };
+            store.add("PG".into(), title.clone())?;
+            store.add("G".into(), title)?;
+        }
+        assert_eq!(store.read(Lists::len)?, 1);
         store.edit_list("PG", "tt0000002", ListAction::Up)?;
         let reopened = Store::open(dir.path().into())?;
         assert_eq!(

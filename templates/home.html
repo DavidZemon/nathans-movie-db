@@ -1,9 +1,21 @@
 {% extends "base.html" %}
 
+{% block head %}<script src="/assets/search.js" defer></script>{% endblock %}
+
 {% block content %}
 <h1>Nathan's Movie DB</h1>
+<section class="mt-4" aria-labelledby="search-heading">
+    <h2 id="search-heading">Search</h2>
+    <form id="title-search" role="search">
+        <label for="query" class="visually-hidden">Movie or TV show title</label>
+        <input id="query" name="q" type="search" class="form-control" placeholder="Movie or TV show title" maxlength="120" autocomplete="off" required>
+    </form>
+    <noscript><p>Enable JavaScript to search and add titles.</p></noscript>
+    <p id="search-status" class="mt-2 mb-0" role="status"></p>
+    <div id="search-results"></div>
+</section>
 <section class="mt-4" aria-labelledby="ratings-heading">
     <h2 id="ratings-heading">Rating lists</h2>
-    {% include "ratings.html" %}
+    <div id="rating-buttons">{% include "ratings.html" %}</div>
 </section>
 {% endblock %}

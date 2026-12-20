@@ -1,0 +1,24 @@
+{% if results.is_empty() %}
+    {% if next_page.is_none() %}
+    <p class="text-body-secondary mt-2 mb-0">No matching movies or TV shows on this page.</p>
+    {% endif %}
+{% else %}
+<ul class="list-group mt-2">
+    {% for result in results %}
+    <li class="list-group-item d-flex flex-wrap gap-2 align-items-center" data-id="{{ result.hit.imdb_id }}">
+        <button type="button" class="btn btn-link p-0 text-start" data-add {% if result.rating.is_some() %}hidden{% endif %}>{{ result.hit.title }} ({{ result.hit.year }})</button>
+        <div data-saved {% if result.rating.is_none() %}hidden{% endif %}>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+                <span>{{ result.hit.title }} ({{ result.hit.year }})</span>
+                <span class="badge text-bg-success" data-rating>{% if let Some(rating) = result.rating %}In {{ rating.name }}{% endif %}</span>
+                <a class="btn btn-sm btn-outline-light" data-view {% if let Some(rating) = result.rating %}href="{{ rating.href }}"{% endif %}>View list</a>
+                <button type="button" class="btn btn-sm btn-outline-danger" data-remove aria-label="Remove {{ result.hit.title }} ({{ result.hit.year }})">Remove</button>
+            </div>
+        </div>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}
+{% if let Some(page) = next_page %}
+<button type="button" class="btn btn-outline-light mt-3" data-next-page="{{ page }}">Load more</button>
+{% endif %}
