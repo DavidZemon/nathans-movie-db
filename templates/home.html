@@ -4,6 +4,10 @@
 
 {% block content %}
 <h1>Nathan's Movie DB</h1>
+<section class="mt-4" aria-labelledby="ratings-heading">
+    <h2 id="ratings-heading">Rating lists</h2>
+    <div id="rating-buttons">{% include "ratings.html" %}</div>
+</section>
 <section class="mt-4" aria-labelledby="search-heading">
     <h2 id="search-heading">Search</h2>
     <form id="title-search" role="search">
@@ -13,9 +17,5 @@
     <noscript><p>Enable JavaScript to search and add titles.</p></noscript>
     <p id="search-status" class="mt-2 mb-0" role="status"></p>
     <div id="search-results"></div>
-</section>
-<section class="mt-4" aria-labelledby="ratings-heading">
-    <h2 id="ratings-heading">Rating lists</h2>
-    <div id="rating-buttons">{% include "ratings.html" %}</div>
 </section>
 {% endblock %}
