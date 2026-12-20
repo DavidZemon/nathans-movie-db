@@ -143,6 +143,7 @@ pub fn app(store: Store, catalog: Catalog) -> Router {
         .route("/merge", get(merge_page).post(merge))
         .route("/assets/darkly.css", get(darkly))
         .route("/assets/search.js", get(search_js))
+        .route("/assets/list.js", get(list_js))
         .with_state(AppState {
             store,
             catalog: Arc::new(catalog),
@@ -389,6 +390,13 @@ async fn search_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../static/search.js"),
+    )
+}
+
+async fn list_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../static/list.js"),
     )
 }
 

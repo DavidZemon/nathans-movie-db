@@ -32,15 +32,16 @@
 {% endmacro %}
 
 {% block title %}{{ rating.name }} · Nathan's Movie DB{% endblock %}
+{% block head %}<script src="/assets/list.js" defer></script>{% endblock %}
 
 {% block content %}
 <a href="/" class="btn btn-outline-light mb-3">Back to search</a>
 <h1>{{ rating.name }}</h1>
-<ol class="list-group list-group-numbered mt-3">
+<ol class="list-group list-group-numbered mt-3" data-rating-list="{{ rating.name }}">
     {% for entry in entries %}
     <li class="list-group-item d-flex gap-3 align-items-start">
         {% if let Some(name) = entry.series_title() %}
-        <details class="flex-grow-1">
+        <details class="flex-grow-1" data-series="{{ name }}">
             <summary>
                 {% if let Some(poster) = entry.titles()[0].poster %}
                 <img src="{{ poster }}" width="64" alt="" loading="lazy" referrerpolicy="no-referrer" class="rounded me-2">
