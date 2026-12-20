@@ -1,0 +1,9 @@
+{% if ratings.is_empty() %}
+<p class="text-body-secondary mb-0">No lists yet. Add a movie or TV show to start one.</p>
+{% else %}
+<ul class="list-unstyled d-flex flex-wrap gap-2 mb-0">
+    {% for rating in ratings %}
+    <li><a class="btn btn-outline-light" href="{{ rating.href }}">{{ rating.name }}</a></li>
+    {% endfor %}
+</ul>
+{% endif %}

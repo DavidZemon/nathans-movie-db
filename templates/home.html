@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h1>Nathan's Movie DB</h1>
+<section class="mt-4" aria-labelledby="ratings-heading">
+    <h2 id="ratings-heading">Rating lists</h2>
+    {% include "ratings.html" %}
+</section>
+{% endblock %}

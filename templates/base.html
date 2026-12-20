@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Nathan's Movie DB{% endblock %}</title>
+    <link rel="stylesheet" href="/assets/darkly.css">
+    {% block head %}{% endblock %}
+</head>
+<body>
+    <main class="container py-4">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>
