@@ -30,6 +30,11 @@ without OMDb access. Search and new additions require OMDb.
 | `OMDB_API_KEY` | Server-side key for OMDb | Unset | Unset |
 | `BIND_ADDR` | HTTP listen address | `127.0.0.1:8080` | `0.0.0.0:8080` |
 | `DATA_DIR` | Directory containing `lists.json` | `./data` | `/data` |
+| `RUST_LOG` | Log filter | `info` | `info` |
+
+Logs go to stderr (available via `docker logs` in Docker). At the default log
+level, every OMDb request logs its full URL, including the API key. Failed
+responses also log the HTTP status and body; successful responses are omitted.
 
 ## Docker
 

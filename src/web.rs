@@ -284,7 +284,7 @@ impl IntoResponse for WebError {
     fn into_response(self) -> Response {
         match self {
             Self::Internal(error) => {
-                eprintln!("App error: {error}");
+                log::error!("App error: {error}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.").into_response()
             }
             Self::Message(status, message) => (status, message).into_response(),

@@ -120,35 +120,58 @@ impl Omdb {
         parameters: &[(&str, &str)],
     ) -> Result<T, OmdbError> {
         let key = self.key.as_deref().ok_or(OmdbError::MissingKey)?;
-        let response = self
+        let request = self
             .client
             .get(&self.endpoint)
             .query(&[("apikey", key)])
             .query(parameters)
-            .send()
-            .await
-            .map_err(|_| OmdbError::Unavailable)?;
+            .build()
+            .map_err(|error| {
+                log::warn!("Could not build OMDb request: {error}");
+                OmdbError::Unavailable
+            })?;
+        let url = request.url().clone();
+        log::info!("OMDb request: {} {url}", request.method());
+        let response = self.client.execute(request).await.map_err(|error| {
+            log::warn!("OMDb request failed for {url}: {error}");
+            OmdbError::Unavailable
+        })?;
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(OmdbError::LimitReached);
-        }
-        match response.json::<Reply<T>>().await {
-            Ok(Reply::True { data }) if status.is_success() => Ok(data),
-            Ok(Reply::False { error }) if error.eq_ignore_ascii_case("Request limit reached!") => {
-                Err(OmdbError::LimitReached)
+        let body = response.bytes().await;
+        let reply = body
+            .as_deref()
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Reply<T>>(bytes).ok());
+        let failure = match reply {
+            Some(Reply::True { data }) if status.is_success() => return Ok(data),
+            _ if status == StatusCode::TOO_MANY_REQUESTS => OmdbError::LimitReached,
+            Some(Reply::False { error })
+                if error.eq_ignore_ascii_case("Request limit reached!") =>
+            {
+                OmdbError::LimitReached
             }
-            _ if status == StatusCode::UNAUTHORIZED => Err(OmdbError::KeyRejected),
-            Ok(Reply::False { error })
+            _ if status == StatusCode::UNAUTHORIZED => OmdbError::KeyRejected,
+            Some(Reply::False { error })
                 if error.eq_ignore_ascii_case("Movie not found!")
                     || error.eq_ignore_ascii_case("Series not found!") =>
             {
-                Err(OmdbError::NoResults)
+                OmdbError::NoResults
             }
-            Ok(Reply::False { error }) if error.eq_ignore_ascii_case("Too many results.") => {
-                Err(OmdbError::TooManyResults)
+            Some(Reply::False { error }) if error.eq_ignore_ascii_case("Too many results.") => {
+                OmdbError::TooManyResults
             }
-            _ => Err(OmdbError::Unavailable),
+            _ => OmdbError::Unavailable,
+        };
+        match body {
+            Ok(bytes) => log::warn!(
+                "OMDb response failed for {url}: {status} ({failure:?}); body: {:?}",
+                String::from_utf8_lossy(&bytes)
+            ),
+            Err(error) => log::warn!(
+                "OMDb response failed for {url}: {status} ({failure:?}); could not read body: {error}"
+            ),
         }
+        Err(failure)
     }
 }
 
