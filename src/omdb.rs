@@ -23,6 +23,7 @@ struct OmdbHit {
     pub imdb_id: String,
     #[serde(rename = "Type")]
     kind: String,
+    poster: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +40,6 @@ struct Details {
     #[serde(flatten)]
     hit: OmdbHit,
     rated: Option<String>,
-    poster: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +97,7 @@ impl Omdb {
             .into_iter()
             .filter(OmdbHit::supported)
             .map(|hit| SearchHit {
+                poster: https_poster(hit.poster),
                 id: hit.imdb_id,
                 title: hit.title,
                 year: hit.year,
@@ -186,9 +187,7 @@ impl Details {
             "" | "N/A" | "NOT RATED" | "UNRATED" => "Unrated",
             _ => rating,
         };
-        let poster = self.poster.filter(|value| {
-            reqwest::Url::parse(value).is_ok_and(|url| url.scheme() == "https" && url.has_host())
-        });
+        let poster = https_poster(self.hit.poster);
         (
             rating.into(),
             Title {
@@ -202,6 +201,12 @@ impl Details {
             },
         )
     }
+}
+
+fn https_poster(poster: Option<String>) -> Option<String> {
+    poster.filter(|value| {
+        reqwest::Url::parse(value).is_ok_and(|url| url.scheme() == "https" && url.has_host())
+    })
 }
 
 pub fn valid_imdb_id(id: &str) -> bool {

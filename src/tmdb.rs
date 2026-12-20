@@ -28,12 +28,14 @@ enum MultiSearchHit {
         id: u64,
         title: String,
         release_date: Option<String>,
+        poster_path: Option<String>,
     },
     #[serde(rename = "tv")]
     Tv {
         id: u64,
         name: String,
         first_air_date: Option<String>,
+        poster_path: Option<String>,
     },
     #[serde(other)]
     Other,
@@ -131,20 +133,23 @@ impl Tmdb {
             .results
             .into_iter()
             .filter_map(|hit| {
-                let (kind, id, title, date) = match hit {
+                let (kind, id, title, date, poster_path) = match hit {
                     MultiSearchHit::Movie {
                         id,
                         title,
                         release_date,
-                    } => ("movie", id, title, release_date),
+                        poster_path,
+                    } => ("movie", id, title, release_date, poster_path),
                     MultiSearchHit::Tv {
                         id,
                         name,
                         first_air_date,
-                    } => ("tv", id, name, first_air_date),
+                        poster_path,
+                    } => ("tv", id, name, first_air_date, poster_path),
                     MultiSearchHit::Other => return None,
                 };
                 Some(SearchHit {
+                    poster: poster_url(poster_path.as_deref()),
                     id: format!("{kind}-{id}"),
                     title,
                     year: year(date.as_deref()).unwrap_or("Unknown year").into(),
@@ -201,10 +206,7 @@ impl Tmdb {
                     .or(details.name)
                     .ok_or(CatalogError::Unavailable)?,
                 year: display_year,
-                poster: details
-                    .poster_path
-                    .filter(|path| path.starts_with('/'))
-                    .map(|path| format!("https://image.tmdb.org/t/p/w185{path}")),
+                poster: poster_url(details.poster_path.as_deref()),
             },
         ))
     }
@@ -251,6 +253,11 @@ impl Tmdb {
             CatalogError::Unavailable
         })
     }
+}
+
+fn poster_url(path: Option<&str>) -> Option<String> {
+    path.filter(|path| path.starts_with('/') && path.len() > 1)
+        .map(|path| format!("https://image.tmdb.org/t/p/w185{path}"))
 }
 
 impl Details {

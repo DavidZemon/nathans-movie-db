@@ -17,6 +17,7 @@ pub const NAME: &str = "TMDb";
 pub const NAME: &str = "OMDb";
 
 pub struct SearchHit {
+    pub poster: Option<String>,
     pub id: String,
     pub title: String,
     pub year: String,

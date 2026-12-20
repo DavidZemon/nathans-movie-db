@@ -474,7 +474,7 @@ mod tests {
         #[cfg(feature = "tmdb")]
         let mock = Router::new()
             .route("/search/multi", get(|| async { Json(json!({
-                "results": [{"id": 42, "media_type": "movie", "title": "Example", "release_date": "2020-01-01"},
+                "results": [{"id": 42, "media_type": "movie", "title": "Example", "release_date": "2020-01-01", "poster_path": "/poster.jpg"},
                             {"id": 43, "media_type": "person", "name": "Ignored Person"}], "total_pages": 1
             })) }))
             .route("/movie/42", get(|| async { Json(json!({
@@ -506,6 +506,8 @@ mod tests {
             .text()
             .await?;
         assert!(results.contains("Example (2020)"));
+        assert!(results.contains("<img src=\"https://"));
+        assert!(results.contains("/poster.jpg\""));
         assert!(!results.contains("Ignored Person"));
         assert!(!results.contains("In PG"));
 
@@ -525,6 +527,7 @@ mod tests {
             .text()
             .await?;
         assert!(results.contains("In PG"));
+        assert!(results.contains("/poster.jpg\""));
         let list = client
             .get(format!("{base}/list?rating=PG"))
             .send()
@@ -561,15 +564,14 @@ mod tests {
         Query(query): Query<std::collections::BTreeMap<String, String>>,
     ) -> Json<Value> {
         assert_eq!(query["apikey"], "test-key");
-        let mut title =
-            json!({ "Title": "Example", "Year": "2020", "imdbID": "tt1234567", "Type": "movie" });
+        let mut title = json!({ "Title": "Example", "Year": "2020", "imdbID": "tt1234567",
+            "Type": "movie", "Poster": "https://example.com/poster.jpg" });
         if query.contains_key("s") {
             Json(json!({ "Response": "True", "Search": [title], "totalResults": "1" }))
         } else {
             assert_eq!(query["i"], "tt1234567");
             title["Response"] = json!("True");
             title["Rated"] = json!("PG");
-            title["Poster"] = json!("https://example.com/poster.jpg");
             Json(title)
         }
     }
