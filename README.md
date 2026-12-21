@@ -12,14 +12,17 @@ Lists are created on the first add and disappear when their last title is
 removed. Movie and TV ratings are separate (for example, `PG` and `TV-PG`), and
 titles without a content rating go in **Unrated**.
 
-Use **Merge** next to a movie to search saved series by name or create a new
-series. With TMDb, the merge page suggests a name when the movie belongs to
+Use **Link** next to a movie to search saved series by name or create a new
+series. With TMDb, the link page suggests a name when the movie belongs to
 a TMDb collection. A series appears only in the rating list of its most mature
 movie. If that movie is removed, the group moves to the highest remaining rating.
 Unrated and unrecognized ratings sort above known ratings. Click the series row, which
-uses the first movie's poster, to expand its movies. Use **Series up** and
-**Series down** to move the group, or the movie's own buttons to set its
-position within the group.
+uses the first movie's poster, to expand its movies and see their individual
+ratings. Use the group's **Up** and **Down** buttons without expanding it, or
+the movie's own buttons to set its position within the group. **Re-link** moves
+a movie to another series; **Unlink** returns it to its original rating list as
+a standalone title. A series with one remaining movie stays intact. IMDb links
+open in a new tab.
 
 In `lists.json`, a standalone movie is a flat `{"type":"Item", ...}` object.
 A group is `{"type":"Series", "title":"Star Wars", "entries":[...]}`, with

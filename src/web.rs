@@ -65,6 +65,7 @@ struct MergePage {
     query: String,
     series: Vec<String>,
     suggested: String,
+    linked: bool,
 }
 
 #[derive(Serialize)]
@@ -101,6 +102,11 @@ struct SeriesMoveForm {
     rating: String,
     title: String,
     action: ListAction,
+}
+
+#[derive(Deserialize)]
+struct UnlinkForm {
+    rating: String,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +151,7 @@ pub fn app(store: Store, catalog: Catalog) -> Router {
         .route("/list", get(list))
         .route("/list/{id}", post(edit_list))
         .route("/series/move", post(move_series))
+        .route("/series/unlink/{id}", post(unlink))
         .route("/merge", get(merge_page).post(merge))
         .route("/assets/darkly.css", get(darkly))
         .route("/assets/search.js", get(search_js))
@@ -225,19 +232,40 @@ async fn move_series(
     Ok(Redirect::to(if exists { &rating.href } else { "/" }))
 }
 
+async fn unlink(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Form(form): Form<UnlinkForm>,
+) -> Result<Redirect, WebError> {
+    let destination = tokio::task::spawn_blocking(move || state.store.unlink(&form.rating, &id))
+        .await
+        .map_err(io::Error::other)??;
+    let Some(rating) = destination else {
+        return Err(WebError::Message(
+            StatusCode::NOT_FOUND,
+            "Movie not found in a series in this list.".into(),
+        ));
+    };
+    Ok(Redirect::to(&RatingLink::new(&rating).href))
+}
+
 async fn merge_page(
     State(state): State<AppState>,
     Query(query): Query<MergeQuery>,
 ) -> Result<Response, WebError> {
     let term = query.q.as_deref().unwrap_or_default().trim().to_lowercase();
-    let (movie, series) = state.store.read(|lists| {
-        let movie = lists
+    let (movie, linked, series) = state.store.read(|lists| {
+        let found = lists
             .get(&query.rating)
             .into_iter()
             .flatten()
-            .flat_map(ListEntry::titles)
-            .find(|movie| movie.id() == query.id && movie.can_merge())
-            .cloned();
+            .find_map(|entry| {
+                entry
+                    .titles()
+                    .iter()
+                    .find(|movie| movie.id() == query.id && movie.can_merge())
+                    .map(|movie| (movie.clone(), entry.series_title().is_some()))
+            });
         let mut series: Vec<_> = lists
             .values()
             .flatten()
@@ -247,7 +275,8 @@ async fn merge_page(
             .collect();
         series.sort_by_key(|title| title.to_lowercase());
         series.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
-        (movie, series)
+        let (movie, linked) = found.map_or((None, false), |(movie, linked)| (Some(movie), linked));
+        (movie, linked, series)
     })?;
     let Some(movie) = movie else {
         return Err(WebError::Message(
@@ -282,6 +311,7 @@ async fn merge_page(
         query: query.q.unwrap_or_default(),
         series,
         suggested,
+        linked,
     })
 }
 
@@ -498,6 +528,77 @@ impl IntoResponse for WebError {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn series_controls_and_unlink_work_through_the_web()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(
+            directory.path().join("lists.json"),
+            r#"{"PG-13":[
+            {"type":"Item","imdb_id":"tt0000000","title":"Standalone","year":"2000"},
+            {"type":"Series","title":"Example Series","entries":[
+                {"imdb_id":"tt0000001","title":"First","year":"2001","original_rating":"PG"},
+                {"imdb_id":"tt0000002","title":"Second","year":"2002","original_rating":"PG-13"}]}]}"#,
+        )?;
+        let store = Store::open(directory.path().into())?;
+        let catalog = Catalog::new(None)?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, app(store, catalog)).await });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let page = client
+            .get(format!("{base}/list?rating=PG-13"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(page.contains("First (2001) · PG"));
+        assert!(page.contains("Second (2002) · PG-13"));
+        assert!(page.contains("target=\"_blank\" rel=\"noopener noreferrer\""));
+        assert!(page.contains(">Link</button>"));
+        assert!(page.contains(">Re-link</button>"));
+        assert_eq!(page.matches(">Unlink</button>").count(), 2);
+        let details_end = page.find("</details>").unwrap();
+        assert!(page.find("action=\"/series/move\"").unwrap() > details_end);
+        let link_page = client
+            .get(format!("{base}/merge?rating=PG-13&id=tt0000000&q=Example"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(link_page.contains("<h1>Link Standalone"));
+        assert!(link_page.contains("Link to Example Series"));
+        let relink_page = client
+            .get(format!("{base}/merge?rating=PG-13&id=tt0000001&q=Example"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(relink_page.contains("<h1>Re-link First"));
+        assert!(relink_page.contains("Re-link to Example Series"));
+        let response = client
+            .post(format!("{base}/series/unlink/tt0000001"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("rating=PG-13")
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/list?rating=PG");
+        let missing = client
+            .post(format!("{base}/series/unlink/tt0000001"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("rating=PG-13")
+            .send()
+            .await?;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
 
     #[test]
     fn groups_rating_buttons_and_orders_each_row_by_maturity() -> serde_json::Result<()> {

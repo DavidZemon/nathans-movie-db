@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 
-{% block title %}Merge · Nathan's Movie DB{% endblock %}
+{% block title %}{% if linked %}Re-link{% else %}Link{% endif %} · Nathan's Movie DB{% endblock %}
 
 {% block content %}
 <a href="{{ rating.href }}" class="btn btn-outline-light mb-3">Back to {{ rating.name }}</a>
-<h1>Merge {{ movie.title }} ({{ movie.year }})</h1>
+<h1>{% if linked %}Re-link{% else %}Link{% endif %} {{ movie.title }} ({{ movie.year }})</h1>
 <form method="get" action="/merge" role="search" class="d-flex flex-wrap gap-2 my-3">
     <input type="hidden" name="rating" value="{{ rating.name }}">
     <input type="hidden" name="id" value="{{ movie.id() }}">
@@ -24,7 +24,7 @@
     <input type="hidden" name="rating" value="{{ rating.name }}">
     <input type="hidden" name="id" value="{{ movie.id() }}">
     <input type="hidden" name="title" value="{{ name }}">
-    <button class="btn btn-outline-light" name="action" value="existing">Merge into {{ name }}</button>
+    <button class="btn btn-outline-light" name="action" value="existing">{% if linked %}Re-link{% else %}Link{% endif %} to {{ name }}</button>
 </form>
 {% else %}
 <p class="text-body-secondary">No matching saved series.</p>

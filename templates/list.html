@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 
-{% macro movie(title, rating, first, last) %}
+{% macro movie(title, rating, first, last, linked) %}
 <div class="d-flex gap-3 align-items-start">
     {% if let Some(poster) = title.poster %}
     <img src="{{ poster }}" width="64" alt="" loading="lazy" referrerpolicy="no-referrer" class="rounded mt-1">
     {% endif %}
     <div>
-        <p class="h5">{{ title.title }} ({{ title.year }})</p>
+        <p class="h5">{{ title.title }} ({{ title.year }}){% if linked %} · {% if let Some(original) = title.original_rating %}{{ original }}{% else %}{{ rating.name }}{% endif %}{% endif %}</p>
         {% if !title.imdb_id.is_empty() %}
-        <a href="https://www.imdb.com/title/{{ title.imdb_id }}/">IMDb</a>
+        <a href="https://www.imdb.com/title/{{ title.imdb_id }}/" target="_blank" rel="noopener noreferrer">IMDb</a>
         {% else if let Some(url) = title.tmdb_url() %}
         <a href="{{ url }}">TMDb</a>
         {% endif %}
@@ -23,7 +23,13 @@
             <form method="get" action="/merge">
                 <input type="hidden" name="rating" value="{{ rating.name }}">
                 <input type="hidden" name="id" value="{{ title.id() }}">
-                <button class="btn btn-sm btn-outline-light">Merge</button>
+                <button class="btn btn-sm btn-outline-light">{% if linked %}Re-link{% else %}Link{% endif %}</button>
+            </form>
+            {% endif %}
+            {% if linked %}
+            <form method="post" action="/series/unlink/{{ title.id() }}">
+                <input type="hidden" name="rating" value="{{ rating.name }}">
+                <button class="btn btn-sm btn-outline-light">Unlink</button>
             </form>
             {% endif %}
         </div>
@@ -49,23 +55,23 @@
                 <span class="h5">{{ name }}</span>
             </summary>
             <div class="mt-3 ms-2 ms-sm-4 ps-2 ps-sm-3 border-start border-2">
-                <form method="post" action="/series/move" class="d-flex flex-wrap gap-2 mb-3">
-                    <input type="hidden" name="rating" value="{{ rating.name }}">
-                    <input type="hidden" name="title" value="{{ name }}">
-                    <button class="btn btn-sm btn-outline-light" name="action" value="up" {% if loop.first %}disabled{% endif %}>Series up</button>
-                    <button class="btn btn-sm btn-outline-light" name="action" value="down" {% if loop.last %}disabled{% endif %}>Series down</button>
-                </form>
                 <ol class="list-group list-group-numbered">
                     {% for title in entry.titles() %}
                     <li class="list-group-item d-flex gap-3 align-items-start">
-                        {% call movie(title, rating, loop.first, loop.last) %}{% endcall %}
+                        {% call movie(title, rating, loop.first, loop.last, true) %}{% endcall %}
                     </li>
                     {% endfor %}
                 </ol>
             </div>
         </details>
+        <form method="post" action="/series/move" class="d-flex flex-wrap gap-2">
+            <input type="hidden" name="rating" value="{{ rating.name }}">
+            <input type="hidden" name="title" value="{{ name }}">
+            <button class="btn btn-sm btn-outline-light" name="action" value="up" aria-label="Move {{ name }} up" {% if loop.first %}disabled{% endif %}>Up</button>
+            <button class="btn btn-sm btn-outline-light" name="action" value="down" aria-label="Move {{ name }} down" {% if loop.last %}disabled{% endif %}>Down</button>
+        </form>
         {% else %}
-        {% call movie(entry.titles()[0], rating, loop.first, loop.last) %}{% endcall %}
+        {% call movie(entry.titles()[0], rating, loop.first, loop.last, false) %}{% endcall %}
         {% endif %}
     </li>
     {% endfor %}

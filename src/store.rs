@@ -262,6 +262,48 @@ impl Store {
         })
     }
 
+    pub fn unlink(&self, rating: &str, id: &str) -> io::Result<Option<String>> {
+        self.edit(|lists| {
+            let Some(entries) = lists.get_mut(rating) else {
+                return (None, false);
+            };
+            let Some(index) = entries.iter().position(|entry| {
+                entry.series_title().is_some()
+                    && entry.titles().iter().any(|title| title.matches(id))
+            }) else {
+                return (None, false);
+            };
+            let ListEntry::Series {
+                entries: members, ..
+            } = &mut entries[index]
+            else {
+                unreachable!()
+            };
+            let member = members
+                .iter()
+                .position(|title| title.matches(id))
+                .expect("member was found");
+            let mut item = members.remove(member);
+            let destination = item
+                .original_rating
+                .take()
+                .unwrap_or_else(|| rating.to_owned());
+            let series_empty = members.is_empty();
+            if series_empty {
+                entries.remove(index);
+            }
+            if destination == rating {
+                entries.insert(index + usize::from(!series_empty), ListEntry::Item(item));
+            } else {
+                lists
+                    .entry(destination.clone())
+                    .or_default()
+                    .push(ListEntry::Item(item));
+            }
+            (Some(destination), true)
+        })
+    }
+
     pub fn merge(
         &self,
         rating: &str,
@@ -476,6 +518,125 @@ fn remove_empty_list(lists: &mut Lists, rating: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlink_restores_ratings_and_preserves_series_order() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("lists.json"),
+            r#"{"PG-13":[
+                {"type":"Item","imdb_id":"tt0000000","title":"Before","year":"2000"},
+                {"type":"Series","title":"Series","entries":[
+                    {"imdb_id":"tt0000001","title":"First","year":"2001","original_rating":"PG"},
+                    {"imdb_id":"tt0000002","title":"Second","year":"2002","original_rating":"PG-13"},
+                    {"imdb_id":"tt0000003","title":"Third","year":"2003","original_rating":"PG"}]},
+                {"type":"Item","imdb_id":"tt0000004","title":"After","year":"2004"}
+            ],"PG":[{"type":"Item","imdb_id":"tt0000005","title":"Existing","year":"2005"}]}"#,
+        )?;
+        let store = Store::open(dir.path().into())?;
+        assert_eq!(
+            store.unlink("PG-13", "tt0000002")?.as_deref(),
+            Some("PG-13")
+        );
+        store.read(|lists| {
+            assert_eq!(
+                lists["PG-13"]
+                    .iter()
+                    .map(|entry| entry.titles()[0].id())
+                    .collect::<Vec<_>>(),
+                ["tt0000000", "tt0000002", "tt0000004"]
+            );
+            assert_eq!(
+                lists["PG"]
+                    .iter()
+                    .map(|entry| entry.titles()[0].id())
+                    .collect::<Vec<_>>(),
+                ["tt0000005", "tt0000001"]
+            );
+            assert_eq!(
+                lists["PG"][1]
+                    .titles()
+                    .iter()
+                    .map(Title::id)
+                    .collect::<Vec<_>>(),
+                ["tt0000001", "tt0000003"]
+            );
+        })?;
+        assert_eq!(store.unlink("PG", "tt0000001")?.as_deref(), Some("PG"));
+        store.read(|lists| {
+            assert_eq!(lists["PG"][1].series_title(), Some("Series"));
+            assert_eq!(lists["PG"][1].titles()[0].id(), "tt0000003");
+            assert_eq!(lists["PG"][2].titles()[0].id(), "tt0000001");
+        })?;
+        assert_eq!(store.unlink("PG", "tt0000003")?.as_deref(), Some("PG"));
+        assert_eq!(store.unlink("PG", "tt0000003")?, None);
+        let reopened = Store::open(dir.path().into())?;
+        reopened.read(|lists| {
+            assert!(
+                lists["PG"]
+                    .iter()
+                    .all(|entry| entry.series_title().is_none())
+            );
+            assert_eq!(
+                lists["PG"]
+                    .iter()
+                    .map(|entry| entry.titles()[0].id())
+                    .collect::<Vec<_>>(),
+                ["tt0000005", "tt0000003", "tt0000001"]
+            );
+        })
+    }
+
+    #[test]
+    fn unlink_to_another_list_and_missing_entries() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("lists.json"),
+            r#"{"PG-13":[{"type":"Series","title":"Series","entries":[{"imdb_id":"tt0000001","title":"First","year":"2001","original_rating":"PG"},{"imdb_id":"tt0000002","title":"Second","year":"2002","original_rating":"PG-13"}]}]}"#,
+        )?;
+        let store = Store::open(dir.path().into())?;
+        assert_eq!(store.unlink("G", "tt0000001")?, None);
+        assert_eq!(store.unlink("PG-13", "tt0000001")?.as_deref(), Some("PG"));
+        store.read(|lists| {
+            assert_eq!(lists["PG"][0].titles()[0].id(), "tt0000001");
+            assert_eq!(lists["PG-13"][0].titles()[0].id(), "tt0000002");
+        })
+    }
+
+    #[test]
+    fn relink_moves_a_member_and_recalculates_both_series() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("lists.json"),
+            r#"{"PG-13":[{"type":"Series","title":"Source","entries":[
+                {"imdb_id":"tt0000001","title":"First","year":"2001","original_rating":"PG"},
+                {"imdb_id":"tt0000002","title":"Second","year":"2002","original_rating":"PG-13"}]}],
+                "G":[{"type":"Series","title":"Destination","entries":[
+                {"imdb_id":"tt0000003","title":"Third","year":"2003","original_rating":"G"}]}]}"#,
+        )?;
+        let store = Store::open(dir.path().into())?;
+        assert_eq!(
+            store
+                .merge("PG-13", "tt0000002", "Destination", false)?
+                .as_deref(),
+            Some("PG-13")
+        );
+        let reopened = Store::open(dir.path().into())?;
+        reopened.read(|lists| {
+            assert_eq!(lists["PG"][0].series_title(), Some("Source"));
+            assert_eq!(lists["PG"][0].titles()[0].id(), "tt0000001");
+            assert_eq!(lists["PG-13"][0].series_title(), Some("Destination"));
+            assert_eq!(
+                lists["PG-13"][0]
+                    .titles()
+                    .iter()
+                    .map(Title::id)
+                    .collect::<Vec<_>>(),
+                ["tt0000003", "tt0000002"]
+            );
+            assert!(!lists.contains_key("G"));
+        })
+    }
 
     #[test]
     fn groups_series_under_the_most_mature_remaining_rating() -> io::Result<()> {
